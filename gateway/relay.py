@@ -231,7 +231,8 @@ def _kllm_daemon_status():
     idle_limit_s = idle_limit_min * 60
     st = state()
     backends = st.get("backends") or []
-    pending = st.get("pending") or []
+    raw_pending = st.get("pending") or {}
+    pending = list(raw_pending.values()) if isinstance(raw_pending, dict) else list(raw_pending)
     active_requests = int(_inflight.get("n", 0))
     waiting = sum(ROUTER.waiting.values())
     now = time.time()
@@ -241,7 +242,8 @@ def _kllm_daemon_status():
         active_model = backends[0].get("model_key") or c.get("default_model")
     elif pending or waiting > 0:
         gpu_state = "booting"
-        active_model = (pending[0].get("model_key") if pending else None) or c.get("default_model")
+        first = pending[0] if pending and isinstance(pending[0], dict) else {}
+        active_model = first.get("model_key") or c.get("default_model")
     else:
         gpu_state = "sleeping"
         active_model = None

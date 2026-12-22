@@ -18,8 +18,9 @@ def test_qwen4_registry_and_kernel_tmp_storage():
     assert "qwen4-35b-a3b" in models
     m = models["qwen4-35b-a3b"]
     assert m["hf"] == "unsloth/Qwen4-35B-A3B-GGUF"
-    assert m["quant"] == "UD-Q4_K_XL"
-    assert m["quant_fallback"] == "Q4_K_M"
+    assert m["quant"] == "UD-IQ4_XS"
+    assert m["quant_fallback"] == "UD-Q4_K_XL"
+    assert m["llamacpp_build"] == "b13605"
     assert m["ctx"] == 65536
     assert m["hf_home"] == "/tmp/hf"
     assert m["llama_cache"] == "/tmp/models"
@@ -76,10 +77,22 @@ def test_idle_timeout_alias_and_inflight_guard(monkeypatch):
     assert st_idle["idle_seconds_remaining"] < 720
 
     # Sleeping when no backends or pending launches.
-    monkeypatch.setattr(relay, "state", lambda: {"backends": [], "pending": []})
+    monkeypatch.setattr(relay, "state", lambda: {"backends": [], "pending": {}})
     st_sleep = relay._kllm_daemon_status()
     assert st_sleep["state"] == "sleeping"
     assert st_sleep["idle_seconds_remaining"] == 0
+
+    # Booting when state.json stores pending as a dict keyed by account (real format).
+    monkeypatch.setattr(
+        relay,
+        "state",
+        lambda: {"backends": [], "pending": {"kg1": {"model_key": "qwen4-35b-a3b", "status": "launching"}}},
+    )
+    st_boot = relay._kllm_daemon_status()
+    assert st_boot["state"] == "booting"
+    assert st_boot["active_model"] == "qwen4-35b-a3b"
+    assert st_boot["pending_launches"] == 1
+    assert st_boot["idle_seconds_remaining"] == 720
 
 
 def test_opencode_argv_construction_and_ndjson_parsing():
