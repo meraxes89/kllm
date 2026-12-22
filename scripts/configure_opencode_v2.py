@@ -42,7 +42,7 @@ WORKER_CONFIG = {
                         "output": ["text"],
                     },
                     "limit": {
-                        "context": 65536,
+                        "context": 262144,
                         "output": 16384,
                     },
                 }

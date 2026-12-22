@@ -21,7 +21,7 @@ def test_qwen4_registry_and_kernel_tmp_storage():
     assert m["quant"] == "UD-IQ4_XS"
     assert m["quant_fallback"] == "UD-Q4_K_XL"
     assert m["llamacpp_build"] == "b13605"
-    assert m["ctx"] == 65536
+    assert m["ctx"] == 262144
     assert m["hf_home"] == "/tmp/hf"
     assert m["llama_cache"] == "/tmp/models"
     assert media.problems(m) == []
@@ -47,7 +47,7 @@ def test_qwen4_registry_and_kernel_tmp_storage():
     assert "--jinja" in argv
     assert "--tensor-split" in argv and argv[argv.index("--tensor-split") + 1] == "1,1"
     assert "-ot" in argv and argv[argv.index("-ot") + 1] == "per_layer_token_embd=CPU"
-    assert argv[argv.index("-c") + 1] == "65536"
+    assert argv[argv.index("-c") + 1] == "262144"
 
 
 def test_idle_timeout_alias_and_inflight_guard(monkeypatch):
