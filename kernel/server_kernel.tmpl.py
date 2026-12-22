@@ -165,13 +165,16 @@ def ntfy(event, **extra):
             time.sleep(2)
     return False
 
-def ntfy_persistent(event, max_s=900, **extra):
+def ntfy_persistent(event, max_s=900, expected_gen=None, **extra):
     """Announce an event that the PC CANNOT work without (a re-opened tunnel's new URL) and keep retrying in the background for
     up to max_s. A plain ntfy() gives up after 3 tries; when the shared gist/token is rate-limited that left the supervisor
-    unaware of the new URL, so it replaced a healthy kernel (and its warm prompt cache) after the grace period."""
+    unaware of the new URL, so it replaced a healthy kernel (and its warm prompt cache) after the grace period.
+    If expected_gen is given, stop retrying as soon as a newer tunnel generation supersedes this one."""
     def run():
         deadline = time.time() + max_s
         while time.time() < deadline:
+            if expected_gen is not None and TUNNEL.get("gen") != expected_gen:
+                return
             if ntfy(event, **extra):
                 return
             time.sleep(15 + random.uniform(0, 10))
@@ -4251,12 +4254,26 @@ def wait_health(port, timeout, proc=None):
         time.sleep(3)
     return False
 
-TUNNEL = {"proc": None, "url": None, "proto": "quic", "born": 0.0, "restarts": 0}
+TUNNEL = {"proc": None, "url": None, "proto": "http2", "born": 0.0, "restarts": 0, "gen": 0}
 
-def start_tunnel(cf, port, proto="quic"):
-    logf = open("/kaggle/working/cloudflared.log", "a")
-    # QUIC (UDP) by default with aggressive keep-alive heartbeats; http2 (TCP) is the alternate path the
-    # watchdog switches to when the QUIC connection stalls (independent failure modes).
+def _kill_proc(p, timeout=5):
+    """Stop and reap a child process so it cannot leak zombies or keep writing to cloudflared.log."""
+    if p is None:
+        return
+    try:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=timeout)
+            except Exception:
+                p.kill()
+                p.wait(timeout=timeout)
+    except Exception:
+        pass
+
+def start_tunnel(cf, port, proto="http2"):
+    # Prefer http2 (TCP/443) over quic (UDP) by default: Kaggle/GCP egress often drops or stalls UDP/QUIC.
+    # The watchdog alternates protocol when a tunnel genuinely fails or exits.
     cmd = [
         cf, "tunnel", "--no-autoupdate",
         "--protocol", proto,
@@ -4270,32 +4287,55 @@ def start_tunnel(cf, port, proto="quic"):
         mark = os.path.getsize("/kaggle/working/cloudflared.log")      # only look at output of THIS process
     except Exception:
         pass
-    p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
+    logf = open("/kaggle/working/cloudflared.log", "a")
+    try:
+        p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
+    finally:
+        try:
+            logf.close()
+        except Exception:
+            pass
     url = None
+    registered = False
     deadline = time.time() + 90
     pat = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
-    while time.time() < deadline and url is None:
+    reg_deadline = None
+    while time.time() < deadline:
         time.sleep(2)
         if p.poll() is not None:
             break
         try:
             with open("/kaggle/working/cloudflared.log") as f:
                 f.seek(mark); txt = f.read()
-            m = pat.search(txt)
-            if m:
-                url = m.group(0)
+            if url is None:
+                m = pat.search(txt)
+                if m:
+                    url = m.group(0)
+                    reg_deadline = time.time() + 20
+            if url is not None and "Registered tunnel connection" in txt:
+                registered = True
+                break
+            if reg_deadline is not None and time.time() >= reg_deadline:
+                break
         except Exception:
             pass
-    TUNNEL.update(proc=p, url=url, proto=proto, born=time.time())
+    if not url:
+        _kill_proc(p)
+    TUNNEL["gen"] = TUNNEL.get("gen", 0) + 1
+    TUNNEL.update(proc=p, url=url, proto=proto, born=time.time(), registered=registered)
     return p, url
 
-def _public_ok(url, timeout=10):
-    """Is the tunnel actually carrying traffic end to end (Cloudflare edge -> cloudflared -> proxy -> llama-server)?"""
+def _public_probe(url, timeout=12):
+    """Probe the tunnel end to end. Returns (ok, err_str) so diagnostics capture DNS/TLS/HTTP failures."""
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=timeout) as r:
-            return r.status == 200
-    except Exception:
-        return False
+            return r.status == 200, ("" if r.status == 200 else f"HTTP {r.status}")
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"[:200]
+
+def _public_ok(url, timeout=12):
+    """Is the tunnel actually carrying traffic end to end (Cloudflare edge -> cloudflared -> proxy -> llama-server)?"""
+    return _public_probe(url, timeout=timeout)[0]
 
 # --------------------------------------------------------------------------
 # Speculative decoding draft model helper (DSpine, DFlash, MTP, etc.)
@@ -4660,18 +4700,19 @@ def main():
     if not wait_health(PORT, timeout=60):
         log("keep-alive proxy did not start; tunnelling directly")
         globals()["PORT"] = LLAMA_PORT
-    tproc, url = start_tunnel(cf, PORT)
+    tproc, url = start_tunnel(cf, PORT, "http2")
     if not url:
-        try: tproc.kill()
-        except Exception: pass
-        tproc, url = start_tunnel(cf, PORT, "http2")            # QUIC/UDP may be blocked: try TCP
+        _kill_proc(tproc)
+        tproc, url = start_tunnel(cf, PORT, "quic")             # fallback if TCP/http2 failed
     if not url:
-        ntfy("error", stage="tunnel", note="no trycloudflare url parsed")
+        ntfy("error", stage="tunnel", note="no trycloudflare url parsed",
+             cf_tail=tail("/kaggle/working/cloudflared.log", 20)[-1200:])
         log("tunnel url not found"); srv.kill(); sys.exit(1)
 
-    log("TUNNEL URL:", url)
-    ntfy("ready", url=url, model=MODEL_ID,
-         ctx=CFG.get("model_ctx"), port=PORT)
+    log("TUNNEL URL:", url, f"(proto={TUNNEL['proto']}, registered={TUNNEL.get('registered')})")
+    ntfy_persistent("ready", max_s=300, expected_gen=TUNNEL["gen"], url=url, model=MODEL_ID,
+                    ctx=CFG.get("model_ctx"), port=PORT, proto=TUNNEL["proto"],
+                    registered=bool(TUNNEL.get("registered")))
     if RUNTIME == "swarm" and int(CFG.get("stage_idx", 0)) == 0:
         relay_hub = CFG.get("relay_hub") or ""
         try:
@@ -4690,7 +4731,7 @@ def main():
     ctl_since = time.time()
     end = time.time() + CFG.get("session_seconds", 39600)
     last_beat = 0; beat_every = 300
-    tun_fail = 0; last_probe = 0.0
+    tun_fail = 0; last_probe = 0.0; last_probe_err = ""
     while time.time() < end:
         if srv.poll() is not None:
             try:
@@ -4701,29 +4742,42 @@ def main():
             ntfy("died", note=f"{RUNTIME} exited" if RUNTIME != "llama.cpp" else "llama-server exited",
                  rc=getattr(srv, "returncode", None), tail=tail("/kaggle/working/llama-server.log", 25)[-1800:], last_telemetry=_slim)
             log("model server died"); break
-        # end-to-end watchdog: the cloudflared PROCESS can stay alive while its edge connection is dead
-        # (QUIC stall, edge restart). Probe the public URL; after 3 consecutive failures replace the
-        # tunnel, alternating protocol. llama-server and its warm prompt cache are untouched.
+        # end-to-end watchdog: the cloudflared PROCESS can stay alive while its edge connection is dead.
+        # Give DNS generous time to propagate (120s base, growing with restarts) and require 5 consecutive
+        # failures at 30s intervals (~4.5 min total) before replacing a live tunnel. If the container itself
+        # simply cannot resolve trycloudflare.com (hairpin/DNS block), stop churning after 2 restarts so the
+        # live tunnel stays reachable from the PC and ntfy rate limits are preserved.
         stalled = False
-        if tproc.poll() is None and url and time.time() - TUNNEL["born"] > 45 and time.time() - last_probe >= 15:
+        grace_s = min(600, 120 + 60 * max(0, TUNNEL.get("restarts", 0) - 1))
+        if tproc.poll() is None and url and time.time() - TUNNEL["born"] > grace_s and time.time() - last_probe >= 30:
             last_probe = time.time()
-            tun_fail = 0 if _public_ok(url) else tun_fail + 1
-            if tun_fail >= 3:
-                stalled = True
+            ok, last_probe_err = _public_probe(url)
+            if ok:
+                tun_fail = 0
+            else:
+                tun_fail += 1
+                is_dns = any(s in last_probe_err for s in ("gaierror", "No address associated", "Name or service not known"))
+                if tun_fail >= 5 and (not is_dns or TUNNEL.get("restarts", 0) < 2):
+                    stalled = True
+                elif tun_fail == 5 and is_dns:
+                    log("tunnel self-probe DNS failing after restarts; keeping live tunnel up:", last_probe_err)
         if stalled or tproc.poll() is not None:
             # tunnel dropped/stalled; re-open and re-announce
-            ntfy_persistent("tunnel_recovering", max_s=120, url=url, why="stalled" if stalled else "exited", failures=tun_fail)
-            alt = "http2" if TUNNEL.get("proto") == "quic" else "quic"
-            try:
-                tproc.kill()
-            except Exception:
-                pass
-            TUNNEL["restarts"] += 1; tun_fail = 0
+            ntfy_persistent("tunnel_recovering", max_s=120, expected_gen=TUNNEL["gen"],
+                            url=url, why="stalled" if stalled else "exited",
+                            failures=tun_fail, err=last_probe_err, proto=TUNNEL.get("proto"),
+                            cf_tail=tail("/kaggle/working/cloudflared.log", 20)[-1200:])
+            alt = "quic" if TUNNEL.get("proto") == "http2" else "http2"
+            _kill_proc(tproc)
+            TUNNEL["restarts"] += 1; tun_fail = 0; last_probe_err = ""
             tproc, url = start_tunnel(cf, PORT, alt)
             if not url:
-                tproc, url = start_tunnel(cf, PORT, "quic" if alt == "http2" else "http2")
+                _kill_proc(tproc)
+                tproc, url = start_tunnel(cf, PORT, "http2" if alt == "quic" else "quic")
             if url:
-                ntfy_persistent("ready", url=url, model=MODEL_ID, reopened=True)
+                ntfy_persistent("ready", max_s=300, expected_gen=TUNNEL["gen"],
+                                url=url, model=MODEL_ID, reopened=True,
+                                proto=TUNNEL["proto"], registered=bool(TUNNEL.get("registered")))
                 if RUNTIME == "swarm" and int(CFG.get("stage_idx", 0)) == 0:
                     try:
                         relay_hub = CFG.get("relay_hub") or ""

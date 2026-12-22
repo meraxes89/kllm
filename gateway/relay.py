@@ -423,8 +423,9 @@ async def admin_state():
     stage_map = {a: {"event": p.get("phase"), "note": p.get("note")} for a, p in s.get("pending", {}).items()}
     STAGE_TEXT = {"boot": "starting on Kaggle", "binary": "preparing llama.cpp",
                   "building": "compiling llama.cpp (one-time)", "downloading": "downloading model",
-                  "serving": "loading model", "ready": "ready", "error": "error", "crash": "error",
-                  "alive": "running", "stopping": "stopping", "expiring": "session ending"}
+                  "serving": "loading model", "ready": "ready", "tunnel_recovering": "reconnecting tunnel",
+                  "error": "error", "crash": "error", "alive": "running", "stopping": "stopping",
+                  "expiring": "session ending"}
     pending = []
     for a, p in s.get("pending", {}).items():
         ev = stage_map.get(a, {})
