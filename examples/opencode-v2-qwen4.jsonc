@@ -1,0 +1,40 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "kllm/qwen4-35b-a3b",
+  "default_agent": "build",
+  "permission": {
+    "edit": "allow",
+    "bash": "allow",
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow"
+  },
+  "providers": {
+    "kllm": {
+      "name": "Kaggle Qwen4 (kllm)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "{env:KLLM_API_KEY}",
+        "headerTimeout": 900000,
+        "chunkTimeout": 900000,
+        "timeout": false
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "modelID": "qwen4-35b-a3b",
+          "name": "Qwen4-35B-A3B (Kaggle 2xT4)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    }
+  }
+}

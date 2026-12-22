@@ -452,6 +452,26 @@ models:
     desc: "GLM-4.7-Flash 30B-A3B MoE (MIT, 202K native context) at unsloth UD-Q4_K_XL - thinking, strong coding and tool calling; 64K context with f16 KV on 2x T4."
     tags: [thinking, long-context, coding, moe, unverified]
 
+  qwen4-35b-a3b:                            # Qwen4-35B-A3B MoE with per-layer N-gram/Engram embedding offloaded to RAM
+    hf: unsloth/Qwen4-35B-A3B-GGUF
+    quant: UD-Q4_K_XL
+    quant_fallback: Q4_K_M
+    file: UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+    llamacpp_build: b12032                  # Dec 2026+ build supporting qwen4 + -ot tensor overrides
+    hf_home: /tmp/hf
+    llama_cache: /tmp/models
+    mtp: false                              # toggleable MTP speculative decoding head
+    vram_gb: 28
+    ctx: 65536
+    args: ["--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0",
+           "-ngl", "99", "--tensor-split", "1,1",
+           "-ot", "per_layer_token_embd=CPU",
+           "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on",
+           "-b", "2048", "-ub", "512", "--parallel", "1",
+           "--cache-ram", "6144"]
+    desc: "Qwen4-35B-A3B MoE (Unsloth UD-Q4_K_XL, Q4_K_M fallback) — 64K context with q8_0 KV, dual-T4 split, and per_layer_token_embd offloaded to CPU RAM. Downloads strictly to /tmp/models (HF_HOME=/tmp/hf)."
+    tags: [thinking, long-context, coding, moe, qwen4, unverified]
+
   # ---- image / video (diffusers). UNVERIFIED: repos and sizes checked on HF, never launched on kllm. ----
   sdxl-turbo:
     runtime: diffusers

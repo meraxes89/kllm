@@ -57,6 +57,7 @@ Discussions = "https://github.com/SANTHAN-KUMAR/kllm/discussions"
 [project.scripts]
 kllm = "gateway.cli:main"
 claude-kllm = "gateway.claude_launcher:main"
+kllm-opencode-mcp = "gateway.bridges.opencode_mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["gateway", "swarm"]

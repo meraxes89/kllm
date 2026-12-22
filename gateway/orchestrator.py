@@ -59,6 +59,9 @@ def render_kernel(cfg, account, model, api_key, session_seconds, dataset_sources
         "chat_template": (common.data_path(model["template"]).read_text(encoding="utf-8") if model.get("template") else None),
         "model_ctx": model.get("ctx", 32768),
         "model_args": model.get("args", []),
+        "model_mtp": bool(model.get("mtp", cfg.get("mtp", False))),
+        "hf_home": model.get("hf_home") or cfg.get("hf_home") or "/tmp/hf",
+        "llama_cache": model.get("llama_cache") or cfg.get("llama_cache") or "/tmp/models",
         # real multimodal: llama-server --mmproj-url (model entry fields: mmproj, optional mmproj_repo)
         "mmproj_url": (f"https://huggingface.co/{model.get('mmproj_repo') or model['hf']}/resolve/main/{model['mmproj']}"
                        if model.get("mmproj") else None),

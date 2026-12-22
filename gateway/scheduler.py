@@ -52,7 +52,13 @@ DEFAULTS = {
 
 def settings(cfg):
     s = dict(DEFAULTS)
-    s.update((cfg or {}).get("autoscale") or {})
+    auto = (cfg or {}).get("autoscale") or {}
+    s.update(auto)
+    # Support idle_timeout_minutes as an alias for idle_stop_minutes (autoscale or top-level).
+    if "idle_timeout_minutes" in auto and "idle_stop_minutes" not in auto:
+        s["idle_stop_minutes"] = int(auto["idle_timeout_minutes"])
+    elif "idle_timeout_minutes" in (cfg or {}) and "idle_stop_minutes" not in auto:
+        s["idle_stop_minutes"] = int(cfg["idle_timeout_minutes"])
     # legacy knob from the panel: desired_pool = always-on minimum
     s["min_backends"] = max(int(s.get("min_backends") or 0), int((cfg or {}).get("desired_pool") or 0))
     return s

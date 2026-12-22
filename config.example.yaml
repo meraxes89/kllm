@@ -45,7 +45,8 @@ autoscale:
   max_backends: 6               # most GPU kernels at once (swarm capacity across accounts)
   spare_backends: 1             # hot standby ready to absorb sub-agent bursts without cold starts
   sessions_per_backend: 2       # llama-server slots per backend
-  idle_stop_minutes: 25         # stop a backend nobody used for this long (spins down swarm workers to save quota)
+  idle_stop_minutes: 12         # stop a backend nobody used for this long (in-flight-safe; starts after active_requests == 0)
+  idle_timeout_minutes: 12      # alias for idle_stop_minutes (used by MCP/local status endpoint)
   queue_timeout_seconds: 240    # launch not running after this -> hedge on another account
   max_wait_seconds: 1200        # how long a request may wait for a backend to start
 

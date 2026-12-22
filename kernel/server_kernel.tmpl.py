@@ -4314,9 +4314,11 @@ def find_cached_draft_file(filename):
     return None
 
 def download_draft_model(repo, filename, dst=None):
-    """Download a draft GGUF file from Hugging Face if not already present."""
+    """Download a draft GGUF file from Hugging Face into /tmp/models if not already present."""
     if not dst:
-        dst = f"/kaggle/working/{os.path.basename(filename)}"
+        models_dir = CFG.get("llama_cache") or os.environ.get("LLAMA_CACHE") or "/tmp/models"
+        os.makedirs(models_dir, exist_ok=True)
+        dst = os.path.join(models_dir, os.path.basename(filename))
     if os.path.isfile(dst) and os.path.getsize(dst) > 0:
         return dst
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.path.exists("/kaggle"):
@@ -4393,7 +4395,9 @@ def resolve_draft_model():
 
     raise RuntimeError(f"Could not resolve draft model (repo={repo}, file={filename}, draft_model={direct})")
 
-_CACHE_DIRS = [os.environ.get("LLAMA_CACHE") or os.path.expanduser("~/.cache/llama.cpp"),
+_CACHE_DIRS = ["/tmp/models",
+               "/tmp/hf/hub",
+               os.environ.get("LLAMA_CACHE") or os.path.expanduser("~/.cache/llama.cpp"),
                os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")) + "/hub"]
 
 def _dir_bytes(paths):
@@ -4455,10 +4459,28 @@ def _download_watch(srv):
         if total and done >= total:
             return
 
+def _llama_env():
+    """Environment forcing HuggingFace and llama.cpp caches strictly into /tmp scratch storage."""
+    hf_home = CFG.get("hf_home") or os.environ.get("HF_HOME") or "/tmp/hf"
+    llama_cache = CFG.get("llama_cache") or os.environ.get("LLAMA_CACHE") or "/tmp/models"
+    for d in (hf_home, llama_cache):
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    env = dict(os.environ)
+    env["HF_HOME"] = hf_home
+    env["LLAMA_CACHE"] = llama_cache
+    return env
+
+
 def _spawn_llama(args):
     """Start llama-server with its log in /kaggle/working and a download-progress watcher."""
     srvlog = open("/kaggle/working/llama-server.log", "w")
-    srv = subprocess.Popen(args, stdout=srvlog, stderr=subprocess.STDOUT)
+    try:
+        srv = subprocess.Popen(args, stdout=srvlog, stderr=subprocess.STDOUT, env=_llama_env())
+    except TypeError:
+        srv = subprocess.Popen(args, stdout=srvlog, stderr=subprocess.STDOUT)
     threading.Thread(target=_download_watch, args=(srv,), daemon=True).start()
     return srv
 
@@ -4535,6 +4557,8 @@ def start_llama(server_bin):
                 args += ["-md", draft_path]
         if CFG.get("draft_ngld") is not None and "-ngld" not in args and "--gpu-layers-draft" not in args and "--n-gpu-layers-draft" not in args:
             args += ["-ngld", str(CFG["draft_ngld"])]
+    if CFG.get("model_mtp") and "--spec-type" not in args:
+        args += ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "3"]
     if CFG.get("draft_args"):
         args += list(CFG["draft_args"])
 

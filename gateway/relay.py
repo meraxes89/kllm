@@ -223,6 +223,69 @@ async def relay_shutdown():
     asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))
     return {"ok": True, "msg": "kllm relay is stopping"}
 
+def _kllm_daemon_status():
+    """Compute local-daemon GPU state for GET /kllm/status (in-flight-safe idle countdown)."""
+    c = cfg()
+    sset = scheduler.settings(c)
+    idle_limit_min = int(sset.get("idle_stop_minutes") or 12)
+    idle_limit_s = idle_limit_min * 60
+    st = state()
+    backends = st.get("backends") or []
+    pending = st.get("pending") or []
+    active_requests = int(_inflight.get("n", 0))
+    waiting = sum(ROUTER.waiting.values())
+    now = time.time()
+
+    if backends:
+        gpu_state = "warm"
+        active_model = backends[0].get("model_key") or c.get("default_model")
+    elif pending or waiting > 0:
+        gpu_state = "booting"
+        active_model = (pending[0].get("model_key") if pending else None) or c.get("default_model")
+    else:
+        gpu_state = "sleeping"
+        active_model = None
+
+    if gpu_state == "sleeping":
+        idle_seconds_remaining = 0
+    elif active_requests > 0 or gpu_state == "booting":
+        # NEVER count down during a cold boot, slow prefill, or active streaming tool-call loop.
+        idle_seconds_remaining = idle_limit_s
+    else:
+        last_times = []
+        for b in backends:
+            lab = "kaggle:" + b["account"]
+            ra = max(b.get("ready_at") or b.get("started") or 0, _RELAY_STARTED)
+            last_times.append(max(ROUTER.last_used.get(lab, 0), ra))
+        last_active = max(last_times) if last_times else now
+        idle_seconds_remaining = max(0, round(idle_limit_s - (now - last_active)))
+
+    return {
+        "state": gpu_state,
+        "active_model": active_model,
+        "active_requests": active_requests,
+        "waiting_requests": waiting,
+        "idle_timeout_minutes": idle_limit_min,
+        "idle_seconds_remaining": idle_seconds_remaining,
+        "backends": [
+            {"account": b.get("account"), "model_key": b.get("model_key"), "ctx": b.get("ctx")}
+            for b in backends
+        ],
+        "pending_launches": len(pending),
+    }
+
+@app.get("/kllm/status")
+async def kllm_status():
+    """Lightweight local JSON status endpoint for MCP / orchestration clients."""
+    return _kllm_daemon_status()
+
+@app.post("/kllm/shutdown")
+async def kllm_shutdown():
+    """Stop active Kaggle kernel session(s) immediately and reset state to sleeping."""
+    from . import orchestrator as orch
+    await asyncio.to_thread(orch.stop)
+    return {"ok": True, "state": "sleeping", "msg": "Kaggle GPU session(s) stopped"}
+
 # ---- control panel (web UI for managing the Kaggle pool) -------------------
 def _spawn(args):
     """Fire-and-forget a kllm CLI command; the supervisor registers the result.
@@ -920,7 +983,7 @@ def _release_session_gate(key):
         for k in [k for k, v in _session_gates.items() if not v["held"]][:256]:
             _session_gates.pop(k, None)
 
-LOCAL_ONLY_ROOTS = {"admin", "mcp", "__bridge", "__relay", "__kllm", "chat-ui"}
+LOCAL_ONLY_ROOTS = {"admin", "mcp", "__bridge", "__relay", "__kllm", "kllm", "chat-ui"}
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 async def proxy(path: str, request: Request):
